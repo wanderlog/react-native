@@ -70,6 +70,20 @@ check_prerequisites() {
   fi
 }
 
+# Check that the packed tarball has our name and version in both places the
+# app reads it from. A package with upstream's VERSION_NAME still installs and
+# builds, but Android silently runs upstream's react-android instead of ours
+check_tarball() {
+  local tarballPath="$1"
+  local packedVersion packedVersionName
+  packedVersion="$(tar -xOzf "$tarballPath" package/package.json | node -pe 'const p = JSON.parse(require("fs").readFileSync(0)); `${p.name}@${p.version}`')"
+  packedVersionName="$(tar -xOzf "$tarballPath" package/ReactAndroid/gradle.properties | grep '^VERSION_NAME=')"
+  if [ "$packedVersion" != "$packageName@$NEW_VERSION" ] || [ "$packedVersionName" != "VERSION_NAME=$NEW_VERSION" ]; then
+    echo "$tarballPath has $packedVersion and $packedVersionName, but should have $packageName@$NEW_VERSION and VERSION_NAME=$NEW_VERSION" >&2
+    exit 1
+  fi
+}
+
 # Undo the changes the release makes to tracked files. We checked that there
 # were none before we started, so this only reverts:
 # - The release name and version. We only set them while publishing, since the
@@ -91,13 +105,41 @@ trap restore_tracked_files EXIT
 node scripts/build-package.js
 
 (cd "$packageDir" && npm pkg set name="$packageName" version="$NEW_VERSION")
-sed -i '' "s/^VERSION_NAME=.*/VERSION_NAME=$NEW_VERSION/" packages/react-native/ReactAndroid/gradle.properties
+gradlePropertiesPath="$packageDir/ReactAndroid/gradle.properties"
+sed -i '' "s/^VERSION_NAME=.*/VERSION_NAME=$NEW_VERSION/" "$gradlePropertiesPath"
+# The app's Android build downloads react-android at VERSION_NAME. If it's
+# still upstream's version (e.g., 0.86.3), Gradle quietly pulls upstream's
+# build from Maven Central instead of ours, so stop here if the sed missed
+if ! grep -qx "VERSION_NAME=$NEW_VERSION" "$gradlePropertiesPath"; then
+  echo "Couldn't set VERSION_NAME=$NEW_VERSION in $gradlePropertiesPath" >&2
+  exit 1
+fi
 
 ./gradlew publishAllToGitLab
 
+# Pack to a tarball and publish that, so the files we checked are exactly what
+# npm gets. If npm publish fails (e.g., it asks for a one-time code), the
+# tarball survives the cleanup below, and rerunning npm publish on it can't
+# publish a package that has lost its version changes.
 # --ignore-scripts skips the prepack script, since build-package.js already ran
 # it
-(cd "$packageDir" && npm publish --access public --ignore-scripts)
+tarballDir="$(mktemp -d)"
+tarballPath="$tarballDir/$(cd "$packageDir" && npm pack --ignore-scripts --pack-destination "$tarballDir" | tail -n 1)"
+check_tarball "$tarballPath"
+
+publishCommand="npm publish '$tarballPath' --access public && (cd '$repoRoot' && git tag '$tagName' && git push origin '$tagName')"
+if ! npm publish "$tarballPath" --access public; then
+  cat >&2 <<END
+
+npm publish failed. The Android artifacts are already on GitLab, so to finish
+the release, fix the problem above and run:
+
+  $publishCommand
+
+Add --otp=<code> to npm publish if it asked for a one-time code.
+END
+  exit 1
+fi
 
 git tag "$tagName"
 git push origin "$tagName"
