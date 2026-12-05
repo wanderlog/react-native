@@ -146,7 +146,8 @@
   ],
   "scripts": {
     "prepack": "node ./scripts/prepack.js",
-    "featureflags": "node ./scripts/featureflags/index.js"
+    "featureflags": "node ./scripts/featureflags/index.js",
+    "prepublishOnly": "node ./scripts/wanderlog-check-package.js"
   },
   "peerDependencies": {
     "@react-native/jest-preset": "0.86.3",

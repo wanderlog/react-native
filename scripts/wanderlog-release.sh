@@ -70,16 +70,16 @@ check_prerequisites() {
   fi
 }
 
-# Check that the packed tarball has our name and version in both places the
-# app reads it from. A package with upstream's VERSION_NAME still installs and
-# builds, but Android silently runs upstream's react-android instead of ours
+# Check the packed tarball with the same check that package.json's
+# prepublishOnly runs. npm skips that hook when we publish a tarball, so we run
+# it here
 check_tarball() {
   local tarballPath="$1"
-  local packedVersion packedVersionName
-  packedVersion="$(tar -xOzf "$tarballPath" package/package.json | node -pe 'const p = JSON.parse(require("fs").readFileSync(0)); `${p.name}@${p.version}`')"
-  packedVersionName="$(tar -xOzf "$tarballPath" package/ReactAndroid/gradle.properties | grep '^VERSION_NAME=')"
-  if [ "$packedVersion" != "$packageName@$NEW_VERSION" ] || [ "$packedVersionName" != "VERSION_NAME=$NEW_VERSION" ]; then
-    echo "$tarballPath has $packedVersion and $packedVersionName, but should have $packageName@$NEW_VERSION and VERSION_NAME=$NEW_VERSION" >&2
+  local extractDir
+  extractDir="$(mktemp -d)"
+  tar -xzf "$tarballPath" -C "$extractDir"
+  if ! node "$packageDir/scripts/wanderlog-check-package.js" "$extractDir/package"; then
+    echo "Packed tarball: $tarballPath" >&2
     exit 1
   fi
 }
