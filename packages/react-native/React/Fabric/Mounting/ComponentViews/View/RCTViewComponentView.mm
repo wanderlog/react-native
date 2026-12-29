@@ -5,7 +5,8 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-#import "RCTViewComponentView.h"
+#import <React/RCTViewComponentView.h>
+
 #import <React/RCTSurfaceHostingProxyRootView.h>
 
 #import <CoreGraphics/CoreGraphics.h>
@@ -22,6 +23,7 @@
 #import <React/RCTLinearGradient.h>
 #import <React/RCTLocalizedString.h>
 #import <React/RCTRadialGradient.h>
+#import <React/RCTScrollViewComponentView+Internal.h>
 #import <react/featureflags/ReactNativeFeatureFlags.h>
 #import <react/renderer/components/view/ViewComponentDescriptor.h>
 #import <react/renderer/components/view/ViewEventEmitter.h>
@@ -49,6 +51,7 @@ const CGFloat BACKGROUND_COLOR_ZPOSITION = -1024.0f;
   BOOL _isJSResponder;
   BOOL _removeClippedSubviews;
   NSMutableArray<UIView *> *_reactSubviews;
+  __weak RCTScrollViewComponentView *_clippingScrollView;
   NSSet<NSString *> *_Nullable _propKeysManagedByAnimated_DO_NOT_USE_THIS_IS_BROKEN;
   UIView *_containerView;
   BOOL _useCustomContainerView;
@@ -294,6 +297,7 @@ static BOOL RCTLayerTransformCollapsesAxis(CALayer *layer)
     if (_removeClippedSubviews != newViewProps.removeClippedSubviews) {
       _removeClippedSubviews = newViewProps.removeClippedSubviews;
       [self _updateRemoveClippedSubviewsState];
+      [self _updateClippingScrollView];
     }
   }
 
@@ -664,6 +668,31 @@ static BOOL RCTLayerTransformCollapsesAxis(CALayer *layer)
   }
 }
 
+- (void)didMoveToWindow
+{
+  [super didMoveToWindow];
+  [self _updateClippingScrollView];
+}
+
+// A ScrollView walks its content for views with `removeClippedSubviews` on (see
+// `-[RCTScrollViewComponentView _remountChildren]`). Register this view with its nearest
+// ScrollView while it has the prop on and is in a window, so that the ScrollView can skip
+// the walk when it has no such views. A ScrollView doesn't register: the walk of an outer
+// ScrollView stops at it, and it clips its own content.
+- (void)_updateClippingScrollView
+{
+  BOOL needsClippingPass =
+      _removeClippedSubviews && self.window != nil && ![self isKindOfClass:[RCTScrollViewComponentView class]];
+  RCTScrollViewComponentView *scrollView =
+      needsClippingPass ? [RCTScrollViewComponentView findScrollViewComponentViewForView:self] : nil;
+  if (scrollView == _clippingScrollView) {
+    return;
+  }
+  [_clippingScrollView unregisterClippingView:self];
+  [scrollView registerClippingView:self];
+  _clippingScrollView = scrollView;
+}
+
 - (BOOL)isJSResponder
 {
   return _isJSResponder;
@@ -723,6 +752,7 @@ static BOOL RCTLayerTransformCollapsesAxis(CALayer *layer)
   _eventEmitter.reset();
   _isJSResponder = NO;
   _removeClippedSubviews = NO;
+  [self _updateClippingScrollView];
   _reactSubviews = [NSMutableArray new];
   _layoutMetrics = {};
 }
